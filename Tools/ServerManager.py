@@ -134,7 +134,7 @@ def capabilities() -> tuple[tuple[str, str, Callable[[], int]], ...]:
         ("Container manager", "Queue Docker workload install, start, stop, or deletion actions", container_manager_action),
         ("Restic backup manager", "Configure, run, restore, and schedule local Restic backup jobs", restic_backup_action),
         ("ZIP backup manager", "Configure, archive, retain, and schedule local tar.zst backup jobs", zip_backup_action),
-        ("GitHub backup manager", "Install or update the public GitHub backup timer", github_backup_action),
+        ("GitHub backup manager", "Install or update public/private GitHub backups with a cached token", github_backup_action),
         ("Cryptomator vault manager", "Configure the boot-time MattsVault mount and optional Jellyfin access", cryptomator_action),
         ("Uptime Kuma", "Install, start, stop, or remove the Uptime Kuma monitoring container", uptime_kuma_action),
         ("Debian repository management", "Set up and manage MattOS or MattPackages", mattos_repository_action),

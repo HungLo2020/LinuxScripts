@@ -203,7 +203,7 @@ Run the Linux-only server administration interface with:
 python3 Tools/ServerManager.py
 ```
 
-The Btrfs Snapshot Manager elevates independently because it manages Btrfs subvolumes. Container, Restic, ZIP, and GitHub backup management intentionally run as the invoking user, preserving user-owned service data and configuration. GitHub backup setup invokes `src/server/github_backups.py --install`, which installs or updates its persistent six-hour timer.
+The Btrfs Snapshot Manager elevates independently because it manages Btrfs subvolumes. Container, Restic, ZIP, and GitHub backup management intentionally run as the invoking user, preserving user-owned service data and configuration. GitHub backup setup invokes `src/server/github_backups.py --install`, which installs or updates its persistent six-hour timer. Public and private repositories share the existing paths and `github-public-backups` units. Initial setup reads the exact Bitwarden login item `Github Backups` and caches its validated token in `~/.config/github-backups/token`; scheduled backups never require a Bitwarden session. Later installs reuse the cache. Use `--install --refresh-token` to replace it explicitly, or `--check` for a read-only access check. See [GitHub backup setup and migration](../GenericScripts/README.md#github-backups-public-and-private).
 
 ## Restic Backups
 

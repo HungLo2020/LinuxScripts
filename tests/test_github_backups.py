@@ -31,8 +31,8 @@ class RetentionTests(unittest.TestCase):
     def test_week_month_year_and_five_year_counts(self):
         now = datetime(2026, 9, 30, tzinfo=UTC)
         for start, duration, expected in [(datetime(2026,9,7,tzinfo=UTC), 7, 4),
-                                          (datetime(2026,7,1,tzinfo=UTC), 31, 4),
-                                          (datetime(2024,1,1,tzinfo=UTC), 366, 4),
+                                          (datetime(2026,7,1,tzinfo=UTC), 31, 1),
+                                          (datetime(2024,1,1,tzinfo=UTC), 366, 1),
                                           (datetime(2010,1,1,tzinfo=UTC), 1826, 2)]:
             archives = [(start+timedelta(hours=6*i), Path(str(i))) for i in range(duration*4)]
             self.assertEqual(len(b.retained_archives(archives, now)), expected)
@@ -63,6 +63,15 @@ class RetentionTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        # Never read the developer's credentials or contact the real API.
+        for target, options in (("read_token", {"return_value": "github_pat_fixture"}),
+                                ("prepare_token", {"return_value": "github_pat_fixture"}),
+                                ("discover_repositories", {"side_effect": lambda api: api.pages('/user/repos?visibility=all&affiliation=owner')})):
+            patcher = patch.object(b, target, **options)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_disabled_issues_do_not_fail_fork_backups(self):
         with tempfile.TemporaryDirectory() as temporary:
             api = b.GitHub()
@@ -79,8 +88,9 @@ class WorkflowTests(unittest.TestCase):
         response.headers = {}
         error = b.urllib.error.HTTPError('https://api.github.com/test', 403, 'limit',
                                        {'X-RateLimit-Remaining': '0', 'Retry-After': '1'}, io.BytesIO())
-        with patch.object(b.urllib.request, 'urlopen', side_effect=[error, response]) as request, patch.object(b.time, 'sleep') as sleep:
-            result, _ = b.GitHub().request('https://api.github.com/test')
+        api = b.GitHub()
+        with patch.object(api.opener, 'open', side_effect=[error, response]) as request, patch.object(b.time, 'sleep') as sleep:
+            result, _ = api.request('https://api.github.com/test')
             self.assertEqual(result, [])
             self.assertEqual(request.call_count, 2)
             sleep.assert_called_once_with(1)
@@ -115,12 +125,29 @@ class WorkflowTests(unittest.TestCase):
                 b.update_metadata(api,'owner',{'name':'repo'},root)
                 b.update_metadata(api,'owner',{'name':'repo'},root)
                 self.assertEqual(downloads.call_count,1)
+                self.assertEqual(downloads.call_args.args[0], 'https://api.github.com/repos/owner/repo/releases/assets/2')
                 self.assertTrue(any('state=all' in call.args[0] for call in queries.call_args_list))
             self.assertTrue((root/'metadata/issue-comments.json').exists())
 
+    def test_release_assets_published_once_beside_archives(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary); work=root/'work'; out=root/'out'
+            (work/'release-assets/abc').mkdir(parents=True)
+            (work/'release-assets/abc/game.zip').write_bytes(b'zipdata')
+            b.atomic_json(work/'metadata/assets.json',[{'release_id':1,'asset':{'size':7},'path':'abc/game.zip'}])
+            b.publish_release_assets(work,out)
+            published=out/'release-assets/abc/game.zip'
+            self.assertEqual(published.read_bytes(),b'zipdata')
+            with patch.object(b.shutil,'copyfile') as copy:
+                b.publish_release_assets(work,out)
+                copy.assert_not_called()
+            b.atomic_json(work/'metadata/assets.json',[{'release_id':1,'asset':{'size':7},'path':'../escape.zip'}])
+            with self.assertRaisesRegex(RuntimeError,'Unsafe'):
+                b.publish_release_assets(work,out)
+
     def test_failed_repo_does_not_prune_and_other_repos_continue(self):
         repos=[{'id':i,'name':f'repo{i}','private':False,'owner':{'login':'HungLo2020'}} for i in (1,2)]
-        with tempfile.TemporaryDirectory() as temporary, patch.object(b,'WORK_DIRECTORY',Path(temporary)/'work'), patch.object(b,'BACKUP_DESTINATION',Path(temporary)/'out'), patch.object(b.GitHub,'pages',return_value=repos), patch.object(b,'update_mirror',side_effect=[RuntimeError('failed'),None]), patch.object(b,'update_metadata'), patch.object(b,'create_archive') as archive, patch.object(b,'prune') as prune:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(b,'WORK_DIRECTORY',Path(temporary)/'work'), patch.object(b,'BACKUP_DESTINATION',Path(temporary)/'out'), patch.object(b.GitHub,'pages',return_value=repos), patch.object(b,'update_mirror',side_effect=[RuntimeError('failed'),None]), patch.object(b,'update_metadata'), patch.object(b,'publish_release_assets'), patch.object(b,'create_archive') as archive, patch.object(b,'prune') as prune:
             with self.assertRaisesRegex(RuntimeError,'repo1'):
                 b.backup()
             self.assertEqual(archive.call_count,1)
@@ -129,7 +156,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_failed_archive_never_prunes(self):
         repo={'id':1,'name':'repo','private':False,'owner':{'login':'HungLo2020'}}
-        with tempfile.TemporaryDirectory() as temporary, patch.object(b,'WORK_DIRECTORY',Path(temporary)/'work'), patch.object(b,'BACKUP_DESTINATION',Path(temporary)/'out'), patch.object(b.GitHub,'pages',return_value=[repo]), patch.object(b,'update_mirror'), patch.object(b,'update_metadata'), patch.object(b,'create_archive',side_effect=RuntimeError('disk full')), patch.object(b,'prune') as prune:
+        with tempfile.TemporaryDirectory() as temporary, patch.object(b,'WORK_DIRECTORY',Path(temporary)/'work'), patch.object(b,'BACKUP_DESTINATION',Path(temporary)/'out'), patch.object(b.GitHub,'pages',return_value=[repo]), patch.object(b,'update_mirror'), patch.object(b,'update_metadata'), patch.object(b,'publish_release_assets'), patch.object(b,'create_archive',side_effect=RuntimeError('disk full')), patch.object(b,'prune') as prune:
             with self.assertRaises(RuntimeError): b.backup()
             prune.assert_not_called()
 
@@ -159,7 +186,7 @@ class WorkflowTests(unittest.TestCase):
             for exists in (False,True):
                 def command(args,**kwargs):
                     return subprocess.CompletedProcess(args,0,stdout='loaded' if exists else 'not-found')
-                with patch.object(b.Path,'home',return_value=root), patch.object(b,'WORK_DIRECTORY',root/'work'), patch.object(b,'BACKUP_DESTINATION',root/'downloads'), patch.object(b.os,'geteuid',return_value=1000), patch.object(b,'run',side_effect=command) as commands:
+                with patch.object(b.Path,'home',return_value=root), patch.object(b,'TOKEN_FILE',root/'config/token'), patch.object(b,'SYSTEMD_DIRECTORY',root/'units'), patch.object(b,'WORK_DIRECTORY',root/'work'), patch.object(b,'BACKUP_DESTINATION',root/'downloads'), patch.object(b.os,'geteuid',return_value=1000), patch.object(b,'run',side_effect=command) as commands:
                     b.install()
                     self.assertTrue((root/'.local/lib/github-backups/GitHubBackups.py').exists())
                     stops=[c for c in commands.call_args_list if 'stop' in c.args[0]]
@@ -188,7 +215,8 @@ class WorkflowTests(unittest.TestCase):
             subprocess.run(['tar','--zstd','-xf',str(archive),'-C',str(restored)],check=True)
             result=subprocess.run(['git','--git-dir',str(restored/'repository.git'),'show','HEAD:hello.txt'],check=True,capture_output=True,text=True)
             self.assertEqual(result.stdout,'hello')
-            self.assertEqual((restored/'release-assets/asset.bin').read_bytes(),b'abc')
+            # Release assets live once beside the archives, never inside each archive.
+            self.assertFalse((restored/'release-assets').exists())
             self.assertEqual(archive.with_name(archive.name+'.sha256').read_text().split()[0],b.file_digest(archive))
 
 
